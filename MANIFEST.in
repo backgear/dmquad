@@ -1,0 +1,2 @@
+# The package has its own README; the top-level one refers to files the archive leaves out.
+exclude README.md

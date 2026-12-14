@@ -1,0 +1,19 @@
+{
+ "license": "MIT",
+ "trained_on": "rendered frames only (dmnn/synth.py)",
+ "stride": 4,
+ "corner_scale": 64.0,
+ "sources": {
+  "dense": "procedural/dense-clutter/ckpt.pt",
+  "patch": "procedural/patch/ckpt.pt",
+  "fine": "procedural/fine/ckpt.pt"
+ },
+ "patch": {
+  "size": 128,
+  "side": 64.0
+ },
+ "fine": {
+  "size": 128,
+  "side": 64.0
+ }
+}

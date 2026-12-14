@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>dmnn corner labeler</title>
+<style>
+ body{margin:0;font:13px system-ui,sans-serif;display:flex;height:100vh;background:#222;color:#ddd}
+ #main{flex:1;position:relative;overflow:hidden}
+ canvas{display:block;width:100%;height:100%;cursor:crosshair}
+ #side{width:330px;overflow-y:auto;padding:8px;background:#2b2b2b;border-left:1px solid #444}
+ h3{margin:6px 0 4px;font-size:13px}
+ .code{border:1px solid #555;border-radius:4px;padding:5px;margin:4px 0}
+ .code.sel{border-color:#ffd800;background:#35352a}
+ .row{display:flex;gap:6px;align-items:center;margin:2px 0;flex-wrap:wrap}
+ input[type=number]{width:52px} input[type=text]{width:100%}
+ button,select{font:inherit} #status{color:#8c8}
+ kbd{background:#444;border-radius:3px;padding:0 4px}
+ .help{color:#aaa;line-height:1.4}
+</style></head><body>
+<div id="main"><canvas id="cv"></canvas></div>
+<div id="side">
+ <div class="row"><select id="photo"></select> <span id="status"></span></div>
+ <div class="help">
+  <b>Fast:</b> drag from the L's vertex (where the two solid edges meet) to the
+  <b>diagonally opposite corner</b>. The other two corners are filled in as a
+  square; drag any corner to fix skew.<br>
+  <b>Or</b> click the 4 corners of the <b>canonical upright</b> symbol, where the solid
+  L is on the <b>left and bottom</b> edges:<br>
+  <b>1</b> top-left, <b>2</b> top-right, <b>3</b> bottom-right, <b>4</b> bottom-left (the L's vertex).
+  Thick edges show the L as you have labelled it.<br>
+  Place corners where the <i>whole</i> code would be, even if covered.<br>
+  <kbd>wheel</kbd> zoom, pan = right-drag / middle-drag / <kbd>space</kbd>-drag,
+  drag a corner to adjust,
+  <kbd>Backspace</kbd> undo point, <kbd>Esc</kbd> cancel, <kbd>Del</kbd> delete selected,
+  <kbd>c</kbd> crops on/off, <kbd>0</kbd> fit.
+ </div>
+ <h3>Codes in this photo</h3>
+ <div id="list"></div>
+</div>
+<script>
+const cv=document.getElementById('cv'), ctx=cv.getContext('2d');
+const KINDS={dm:'DM single-region (10-26)',multi:'DM multi-region (32+)',qr:'QR',other:'other barcode'};
+const SIZES=[10,12,14,16,18,20,22,24,26];
+let photos=[], cur=null, img=null, labels={}, crops={}, showCrops=true;
+let view={s:1,x:0,y:0}, pending=[], sel=null, drag=null, mouse=null, nextId=1, saveT=null, spaceDown=false;
+let last={kind:'dm',n:10};
+
+// Corners of a square from its L-vertex A (bottom-left) and the opposite corner C (top-right),
+// in canonical order [TL,TR,BR,BL].  The other diagonal is the first rotated 90 degrees.
+function diagQuad(A,C){
+  const m=[(A[0]+C[0])/2,(A[1]+C[1])/2], d=[C[0]-A[0],C[1]-A[1]], w=[-d[1],d[0]];
+  return [[m[0]-w[0]/2,m[1]-w[1]/2],C,[m[0]+w[0]/2,m[1]+w[1]/2],A];
+}
+
+const $=id=>document.getElementById(id);
+function status(t){$('status').textContent=t; clearTimeout(status.t); status.t=setTimeout(()=>$('status').textContent='',2500)}
+function codes(){return labels[cur]||(labels[cur]=[])}
+
+async function init(){
+  photos=await (await fetch('/api/photos')).json();
+  labels=await (await fetch('/api/labels')).json();
+  crops=await (await fetch('/api/crops')).json();
+  $('photo').innerHTML=photos.map(p=>`<option>${p}</option>`).join('');
+  $('photo').onchange=()=>load($('photo').value);
+  if(photos.length) load(photos[0]);
+}
+function load(name){
+  cur=name; pending=[]; sel=null; img=new Image();
+  img.onload=()=>{fit(); draw(); renderList()};
+  img.src='/photos/'+encodeURIComponent(name);
+  nextId=1+Math.max(0,...codes().map(c=>c.id));
+}
+function resize(){cv.width=cv.clientWidth*devicePixelRatio; cv.height=cv.clientHeight*devicePixelRatio; draw()}
+function fit(){
+  if(!img) return; const w=cv.clientWidth,h=cv.clientHeight;
+  view.s=Math.min(w/img.width,h/img.height); view.x=(w-img.width*view.s)/2; view.y=(h-img.height*view.s)/2;
+}
+const toImg=(sx,sy)=>[(sx-view.x)/view.s,(sy-view.y)/view.s];
+const toScr=(x,y)=>[x*view.s+view.x,y*view.s+view.y];
+
+function draw(){
+  if(!img) return;
+  const d=devicePixelRatio; ctx.setTransform(d,0,0,d,0,0);
+  ctx.fillStyle='#111'; ctx.fillRect(0,0,cv.clientWidth,cv.clientHeight);
+  ctx.imageSmoothingEnabled=view.s<3;
+  ctx.drawImage(img,view.x,view.y,img.width*view.s,img.height*view.s);
+  if(showCrops && crops[cur]){
+    ctx.lineWidth=1;
+    for(const c of crops[cur]){ if(c.name.includes('.j')) continue;
+      const [x,y,w,h]=c.box, [sx,sy]=toScr(x,y);
+      ctx.strokeStyle=c.kind==='pos'?'rgba(0,200,64,.8)':'rgba(224,32,32,.8)';
+      ctx.strokeRect(sx,sy,w*view.s,h*view.s);
+      ctx.fillStyle=ctx.strokeStyle; ctx.fillText(c.name,sx+3,sy+11);
+    }
+  }
+  for(const c of codes()) drawCode(c.corners,c.id===sel,c);
+  if(down&&down.mode==='diag'&&down.moved&&mouse){drawCode(diagQuad(toImg(down.sx,down.sy),toImg(mouse[0],mouse[1])),true,null)}
+  if(pending.length){
+    drawCode(pending,true,null);
+    if(mouse&&pending.length<4){const [sx,sy]=toScr(...pending[pending.length-1]);
+      ctx.strokeStyle='#ffd800'; ctx.setLineDash([4,4]); ctx.beginPath(); ctx.moveTo(sx,sy); ctx.lineTo(mouse[0],mouse[1]); ctx.stroke(); ctx.setLineDash([])}
+  }
+}
+function drawCode(pts,hot,c){
+  const col=c?({dm:'#00e060',multi:'#ff9020',qr:'#40a0ff',other:'#c060ff'}[c.kind]||'#0e6'):'#ffd800';
+  const S=pts.map(p=>toScr(p[0],p[1]));
+  ctx.lineWidth=hot?2:1; ctx.strokeStyle=col;
+  ctx.beginPath(); S.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1])); if(S.length===4) ctx.closePath(); ctx.stroke();
+  if(S.length===4){ // thick L: left (4->1) and bottom (3->4)
+    ctx.lineWidth=4; ctx.beginPath(); ctx.moveTo(...S[0]); ctx.lineTo(...S[3]); ctx.lineTo(...S[2]); ctx.stroke();
+  }
+  S.forEach((p,i)=>{ctx.fillStyle=col; ctx.beginPath(); ctx.arc(p[0],p[1],hot?4:3,0,7); ctx.fill();
+    if(hot||view.s>1){ctx.fillStyle='#fff'; ctx.fillText(i+1,p[0]+6,p[1]-6)}});
+  if(c){const cx=S.reduce((a,p)=>a+p[0],0)/4, cy=S.reduce((a,p)=>a+p[1],0)/4;
+    ctx.fillStyle=col; ctx.fillText('#'+c.id+(c.kind==='dm'?' '+c.n:''),cx-8,cy+4)}
+}
+
+function hitCorner(sx,sy){
+  for(const c of codes()) for(let i=0;i<4;i++){const [px,py]=toScr(...c.corners[i]);
+    if(Math.hypot(px-sx,py-sy)<9) return {c,i}} return null;
+}
+let down=null;
+cv.addEventListener('contextmenu',e=>e.preventDefault());
+cv.addEventListener('mousedown',e=>{
+  e.preventDefault();
+  const r=cv.getBoundingClientRect(), sx=e.clientX-r.left, sy=e.clientY-r.top;
+  const panBtn=e.button===1||e.button===2||spaceDown;
+  const h=(pending.length||panBtn)?null:hitCorner(sx,sy);
+  down={sx,sy,moved:false,mode:h?'corner':(panBtn?'pan':'diag'),view:{...view},h};
+  if(h){sel=h.c.id; renderList()}
+});
+cv.addEventListener('mousemove',e=>{
+  const r=cv.getBoundingClientRect(), sx=e.clientX-r.left, sy=e.clientY-r.top; mouse=[sx,sy];
+  if(down){
+    if(Math.hypot(sx-down.sx,sy-down.sy)>4) down.moved=true;
+    if(down.mode==='corner'&&down.moved){down.h.c.corners[down.h.i]=toImg(sx,sy)}
+    else if(down.mode==='pan'&&down.moved){view.x=down.view.x+sx-down.sx; view.y=down.view.y+sy-down.sy}
+  }
+  draw();
+});
+function addCode(corners){
+  const c={id:nextId++,kind:last.kind,corners,n:last.n,covered:0,unsure:false,note:''};
+  codes().push(c); sel=c.id; save(); renderList();
+}
+window.addEventListener('mouseup',e=>{
+  if(!down) return; const d=down; down=null;
+  if(d.mode==='corner'&&d.moved){save(); renderList(); return}
+  if(d.mode==='diag'){
+    const r=cv.getBoundingClientRect(), sx=e.clientX-r.left, sy=e.clientY-r.top;
+    if(!d.moved){ // a click: add one corner by hand
+      pending.push(toImg(d.sx,d.sy));
+      if(pending.length===4){addCode(pending); pending=[]}
+    } else if(!pending.length && Math.hypot(sx-d.sx,sy-d.sy)>=10){ // a drag: L vertex -> opposite corner
+      addCode(diagQuad(toImg(d.sx,d.sy),toImg(sx,sy)));
+    }
+  }
+  draw();
+});
+cv.addEventListener('wheel',e=>{
+  e.preventDefault(); const r=cv.getBoundingClientRect(), sx=e.clientX-r.left, sy=e.clientY-r.top;
+  const [ix,iy]=toImg(sx,sy), f=Math.exp(-e.deltaY*0.0015); view.s=Math.min(60,Math.max(0.02,view.s*f));
+  view.x=sx-ix*view.s; view.y=sy-iy*view.s; draw();
+},{passive:false});
+window.addEventListener('keyup',e=>{if(e.key===' ')spaceDown=false});
+window.addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT'||e.target.tagName==='SELECT') return;
+  if(e.key===' '){spaceDown=true; e.preventDefault()}
+  if(e.key==='Escape'){pending=[]} else if(e.key==='Backspace'){pending.pop()}
+  else if(e.key==='Delete'&&sel!=null){labels[cur]=codes().filter(c=>c.id!==sel); sel=null; save(); renderList()}
+  else if(e.key==='c'){showCrops=!showCrops} else if(e.key==='0'){fit()}
+  draw();
+});
+
+function renderList(){
+  const L=$('list'); L.innerHTML='';
+  for(const c of codes()){
+    const d=document.createElement('div'); d.className='code'+(c.id===sel?' sel':'');
+    d.innerHTML=`<div class="row"><b>#${c.id}</b>
+      <select data-k=kind>${Object.entries(KINDS).map(([k,v])=>`<option value=${k} ${c.kind===k?'selected':''}>${v}</option>`).join('')}</select></div>
+     <div class="row">${c.kind==='dm'?`size <select data-k=n>${SIZES.map(s=>`<option ${c.n===s?'selected':''}>${s}</option>`).join('')}</select>`:''}
+      covered % <input type=number min=0 max=100 data-k=covered value=${c.covered}>
+      <label><input type=checkbox data-k=unsure ${c.unsure?'checked':''}> L unsure</label></div>
+     <div class="row"><input type=text data-k=note placeholder=note value="${(c.note||'').replace(/"/g,'&quot;')}"></div>
+     <div class="row"><button data-act=del>delete</button></div>`;
+    d.onclick=e=>{if(e.target.closest('select,input,button'))return; sel=c.id; renderList(); draw()};
+    d.querySelectorAll('[data-k]').forEach(el=>el.onchange=()=>{
+      const k=el.dataset.k; c[k]=el.type==='checkbox'?el.checked:(k==='n'||k==='covered'?+el.value:el.value);
+      if(k==='kind'||k==='n') last[k]=c[k];
+      if(k==='kind') renderList(); save(); draw()});
+    d.querySelector('[data-act=del]').onclick=()=>{labels[cur]=codes().filter(x=>x.id!==c.id); if(sel===c.id)sel=null; save(); renderList(); draw()};
+    L.appendChild(d);
+  }
+  if(!codes().length) L.innerHTML='<div class="help">none yet</div>';
+}
+function save(){
+  clearTimeout(saveT); saveT=setTimeout(async()=>{
+    const r=await fetch('/api/labels',{method:'POST',body:JSON.stringify(labels)});
+    status(r.ok?'saved':'SAVE FAILED');
+  },200);
+}
+window.addEventListener('resize',resize); resize(); init();
+</script></body></html>

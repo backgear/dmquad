@@ -1,0 +1,26 @@
+# Packages dmquad, the torch-free runtime, only.  Training code (dmnn/) is run from the checkout.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dmquad"
+version = "0.1.0"
+description = "A cleanly-licensed model for detecting QR and Data Matrix codes"
+readme = "dmquad/README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["numpy", "opencv-python-headless>=4.8"]
+
+[project.optional-dependencies]
+fast = ["onnxruntime"]
+
+[project.scripts]
+dmquad = "dmquad.__main__:main"
+
+[tool.setuptools]
+packages = ["dmquad"]
+
+[tool.setuptools.package-data]
+dmquad = ["models/*/*.onnx", "models/*/*.json"]
